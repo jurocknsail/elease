@@ -12,7 +12,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { DomSanitizer, SafeUrl } from '@angular/platform-browser';
+import { DomSanitizer, SafeResourceUrl, SafeUrl } from '@angular/platform-browser';
 
 /**
  * pdf.js, loaded on first use only: the library (and its worker) weigh more than the whole
@@ -40,6 +40,11 @@ const MIN_PAGE_WIDTH = 200;
 /** iOS Safari refuses canvases beyond about 16.7 million pixels. */
 const MAX_CANVAS_PIXELS = 16_000_000;
 const RESIZE_DELAY_MS = 150;
+
+const IS_IOS =
+  typeof navigator !== 'undefined' &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
 type ViewerState = 'empty' | 'loading' | 'ready' | 'error';
 
@@ -85,12 +90,23 @@ type ViewerState = 'empty' | 'loading' | 'ready' | 'error';
           <p role="status" class="p-6 text-sm text-muted">Chargement de l'aperçu…</p>
         }
         @case ('error') {
-          <div role="alert" class="p-6 text-sm">
-            <p class="font-semibold">Impossible d'afficher l'aperçu</p>
-            <p class="mt-1 text-muted">
-              Vous pouvez tout de même lire ce PDF avec « Ouvrir dans un onglet ».
-            </p>
-          </div>
+          @if (nativeUrl(); as native) {
+            <iframe
+              [src]="native"
+              title="Aperçu du PDF"
+              class="block h-full min-h-[70vh] w-full border-0 bg-white"
+            ></iframe>
+          } @else {
+            <div role="alert" class="p-6 text-sm">
+              <p class="font-semibold">Impossible d'afficher l'aperçu</p>
+              <p class="mt-1 text-muted">
+                Vous pouvez tout de même lire ce PDF avec « Ouvrir dans un onglet ».
+              </p>
+              @if (errorDetail(); as detail) {
+                <p class="mt-2 text-xs break-words text-muted">Détail : {{ detail }}</p>
+              }
+            </div>
+          }
         }
         @case ('empty') {
           <p class="p-6 text-sm text-muted">Aucun aperçu à afficher.</p>
@@ -115,6 +131,7 @@ export class PdfViewer {
 
   protected readonly state = signal<ViewerState>('empty');
   private readonly objectUrl = signal<string | null>(null);
+  protected readonly errorDetail = signal('');
   private readonly pageCount = signal(0);
   private readonly drawn = signal(0);
 
@@ -122,6 +139,18 @@ export class PdfViewer {
   protected readonly openUrl = computed<SafeUrl | null>(() => {
     const url = this.objectUrl();
     return url ? this.sanitizer.bypassSecurityTrustUrl(url) : null;
+  });
+
+  /**
+   * Fallback when pdf.js fails: the browser's own PDF viewer in a frame (desktop Chrome, Edge,
+   * Firefox, Safari). Not used on iOS/iPadOS, where a frame shows only the first page.
+   */
+  protected readonly nativeUrl = computed<SafeResourceUrl | null>(() => {
+    const url = this.objectUrl();
+    if (!url || this.state() !== 'error' || IS_IOS) {
+      return null;
+    }
+    return this.sanitizer.bypassSecurityTrustResourceUrl(url);
   });
 
   protected readonly progressLabel = computed(() => {
@@ -187,12 +216,18 @@ export class PdfViewer {
       this.pageCount.set(doc.numPages);
       this.watchWidth(run);
       await this.layout(run);
-    } catch {
+    } catch (error) {
       if (run !== this.run) {
         return;
       }
-      this.state.set('error');
+      this.fail(error);
     }
+  }
+
+  private fail(error: unknown): void {
+    console.error('Aperçu PDF impossible', error);
+    this.errorDetail.set(error instanceof Error ? error.message.slice(0, 160) : '');
+    this.state.set('error');
   }
 
   /**
@@ -250,12 +285,12 @@ export class PdfViewer {
         this.state.set('ready');
         page.cleanup();
       }
-    } catch {
+    } catch (error) {
       if (stale()) {
         // Cancelled on purpose (a newer pass or blob started): not a failure.
         return;
       }
-      this.state.set('error');
+      this.fail(error);
     }
   }
 

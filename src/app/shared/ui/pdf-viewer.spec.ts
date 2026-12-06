@@ -185,8 +185,8 @@ describe('PdfViewer', () => {
       const fixture = open();
       await flush(fixture);
 
-      const alert = el(fixture).querySelector('[role="alert"]');
-      expect(alert?.textContent).toContain("Impossible d'afficher l'aperçu");
+      // Desktop: the browser's own PDF viewer takes over in a frame.
+      expect(el(fixture).querySelector('iframe')).not.toBeNull();
       expect(canvases(fixture)).toHaveLength(0);
       expect(link(fixture)?.getAttribute('href')).toBe(created[0]);
     });
